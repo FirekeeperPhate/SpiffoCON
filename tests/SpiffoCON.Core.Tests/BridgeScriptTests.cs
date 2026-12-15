@@ -93,7 +93,7 @@ public sealed class BridgeScriptTests
     [Fact]
     public async Task The_snapshot_has_the_zombies_near_each_player_and_the_safehouses()
     {
-        Assert.Equal(22, await _client.PingAsync());
+        Assert.Equal(23, await _client.PingAsync());
         var snapshot = await _client.SnapshotAsync(safehouses: true);
         Assert.Null(snapshot.Problem);
         var rj = Assert.Single(snapshot.Players, p => p.Username == "rj");
@@ -1365,6 +1365,50 @@ public sealed class BridgeScriptTests
     }
 
     /// <summary>The two files of the protocol, kept in the Lua state; a write lets the bridge poll once.</summary>
+    /// <summary>
+    /// Game 42.23 writes a mod's files only through getModStorage() (Zomboid/mod_storage/&lt;mod&gt;); its reader looks
+    /// there first, then in Zomboid/Lua. Bridge v23 uses it whenever the game has it.
+    /// </summary>
+    [Fact]
+    public void On_game_42_23_the_files_go_through_the_mod_storage()
+    {
+        var game = new Script();
+        var folder = Path.Combine(AppContext.BaseDirectory, "Bridge");
+        game.DoString(File.ReadAllText(Path.Combine(folder, "GameMock.lua")));
+        game.DoString("""
+            STORE = {}
+            local legacyReader = getFileReader
+            function getFileWriter() error("the old getFileWriter was used") end
+            function getFileReader() error("the old getFileReader was used") end
+            local function writerOf(name, append)
+                local parts = { append and STORE[name] or "" }
+                return { write = function(self, text) parts[#parts + 1] = text end, close = function() STORE[name] = table.concat(parts) end }
+            end
+            function getModStorage()
+                return {
+                    reader = function(self, name)
+                        local saved = FILES
+                        FILES = { [name] = STORE[name] or saved[name] }
+                        local reader = legacyReader(name)
+                        FILES = saved
+                        return reader
+                    end,
+                    writer = function(self, name) return writerOf(name, false) end,
+                    appender = function(self, name) return writerOf(name, true) end,
+                }
+            end
+            """);
+        game.DoString(File.ReadAllText(Path.Combine(folder, "SpiffoCONBridge.lua")));
+        // the first poll only notes what was there; the request is still in Zomboid/Lua, as SpiffoCON may have left it
+        game.DoString("SpiffoCONBridgePoll()");
+        game.DoString("""FILES["spiffocon_in.txt"] = "SEQ 5\n1\tping\nEND 5\n"; NOW = NOW + 5000; SpiffoCONBridgePoll()""");
+        var reply = game.DoString("return STORE['spiffocon_out.txt']").String;
+        Assert.Contains("\"version\":23", reply);
+        Assert.StartsWith("SEQ 5\n", reply);
+        Assert.True(game.DoString("return FILES['spiffocon_out.txt'] == nil").Boolean);
+        Assert.Contains("\"start\":true", game.DoString("return STORE['spiffocon_blackbox.txt']").String);
+    }
+
     sealed class GameFiles(Script game) : IBridgeFiles
     {
         public string Description => "mock game";

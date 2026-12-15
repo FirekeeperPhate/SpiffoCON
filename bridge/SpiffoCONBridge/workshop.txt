@@ -3,7 +3,7 @@ id=3809683986
 title=SpiffoCON Bridge
 description=Server-side helper for SpiffoCON, a free remote admin tool for Project Zomboid servers (Windows).
 description=
-description=Bridge version 22.
+description=Bridge version 23.
 description=SpiffoCON, latest release: [url=https://github.com/FirekeeperPhate/SpiffoCON/releases/latest]github.com/FirekeeperPhate/SpiffoCON/releases/latest[/url]
 description=
 description=[h2]What it is for[/h2]
@@ -31,6 +31,6 @@ description=[*]Add the mod to the server: Mods=SpiffoCONBridge and WorkshopItems
 description=[*]In SpiffoCON, set the server's SFTP access: the bridge connects by itself.
 description=[/olist]
 description=
-description=It works on the server. On a player's game it does one thing: it shows the chat lines an admin writes from SpiffoCON. It acts only on requests written into the server's Zomboid/Lua folder, so only someone who can already write the server's files can use it. Every admin action is written to the server's admin log.
+description=It works on the server. On a player's game it does one thing: it shows the chat lines an admin writes from SpiffoCON. It acts only on requests written into the server's files (Zomboid/mod_storage/spiffoconbridge from game 42.23, Zomboid/Lua before), so only someone who can already write the server's files can use it. Every admin action is written to the server's admin log.
 tags=Build 42;Multiplayer;Misc
 visibility=public

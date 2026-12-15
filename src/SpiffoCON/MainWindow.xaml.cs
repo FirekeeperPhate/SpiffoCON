@@ -220,7 +220,7 @@ public partial class MainWindow : Window
         };
         _vm.Bridge.PickFolder = () =>
         {
-            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose the server's Zomboid\\Lua folder" };
+            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose the server's Zomboid\\Lua folder (or Zomboid\\mod_storage\\spiffoconbridge)" };
             return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
         };
         _vm.Map.PickFolder = () =>

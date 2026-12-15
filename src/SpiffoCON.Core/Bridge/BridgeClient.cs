@@ -6,7 +6,10 @@ using SpiffoCON.Core.Files;
 
 namespace SpiffoCON.Core.Bridge;
 
-/// <summary>The server's Zomboid/Lua folder, where the bridge mod reads requests and writes replies.</summary>
+/// <summary>
+/// Where the bridge mod reads requests and writes replies: the server's Zomboid/Lua folder up to game 42.22;
+/// from 42.23 a mod writes only in Zomboid/mod_storage/spiffoconbridge, and reads there first, then in Zomboid/Lua.
+/// </summary>
 public interface IBridgeFiles : IDisposable
 {
     string Description { get; }
@@ -18,21 +21,92 @@ public interface IBridgeFiles : IDisposable
     Task WriteAsync(string name, string text, CancellationToken ct = default);
 }
 
-public sealed class LocalBridgeFiles(string folder) : IBridgeFiles
+/// <summary>The two places of the bridge's files: Zomboid/Lua (game up to 42.22) and Zomboid/mod_storage/spiffoconbridge (42.23 on).</summary>
+public static class BridgeFolders
 {
-    public string Description => "Folder: " + folder;
+    /// <summary>The mod storage folder's name: the mod id in lower case, as the game makes it.</summary>
+    public const string StorageName = "spiffoconbridge";
+    public const string StorageParent = "mod_storage";
+
+    /// <summary>
+    /// From the folder known (normally Zomboid/Lua; the storage folder itself is accepted too) the Lua folder and
+    /// the storage folder, with the separator given ('/' over SFTP).
+    /// </summary>
+    public static (string Lua, string Storage) Of(string folder, char separator)
+    {
+        var trimmed = folder.TrimEnd('/', '\\');
+        var parts = trimmed.Split('/', '\\');
+        string Parent(string path, int levels)
+        {
+            var p = path;
+            for (int i = 0; i < levels; i++)
+            {
+                int cut = p.LastIndexOfAny(['/', '\\']);
+                p = cut <= 0 ? (cut == 0 ? p[..1] : "") : p[..cut];
+            }
+            return p;
+        }
+        string Join(string parent, params string[] names) =>
+            (parent.Length == 0 ? "" : parent.TrimEnd('/', '\\') + separator) + string.Join(separator, names);
+        if (parts.Length >= 2
+            && parts[^1].Equals(StorageName, StringComparison.OrdinalIgnoreCase)
+            && parts[^2].Equals(StorageParent, StringComparison.OrdinalIgnoreCase))
+            return (Join(Parent(trimmed, 2), "Lua"), trimmed);
+        return (trimmed, Join(Parent(trimmed, 1), StorageParent, StorageName));
+    }
+}
+
+public sealed class LocalBridgeFiles : IBridgeFiles
+{
+    readonly string _lua;
+    readonly string _storage;
+
+    public LocalBridgeFiles(string folder) => (_lua, _storage) = BridgeFolders.Of(folder, Path.DirectorySeparatorChar);
+
+    public string Description => "Folder: " + (Directory.Exists(_storage) ? _storage : _lua);
 
     public async Task<string?> ReadAsync(string name, CancellationToken ct = default)
     {
-        var path = Path.Combine(folder, name);
-        if (!File.Exists(path))
+        // the newer of the two: the storage one on a 42.23 server, the Lua one on an older server
+        string? path = null;
+        var time = DateTime.MinValue;
+        foreach (var folder in new[] { _storage, _lua })
+        {
+            var candidate = Path.Combine(folder, name);
+            if (File.Exists(candidate) && (path is null || File.GetLastWriteTimeUtc(candidate) > time))
+                (path, time) = (candidate, File.GetLastWriteTimeUtc(candidate));
+        }
+        if (path is null)
             return null;
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
     }
 
     public async Task WriteAsync(string name, string text, CancellationToken ct = default)
+    {
+        // a 42.23 game reads the storage one first; the Lua one is still written, for a server back on an older game
+        if (Directory.Exists(_storage))
+        {
+            await WriteInAsync(_storage, name, text, ct).ConfigureAwait(false);
+            if (Directory.Exists(_lua))
+            {
+                try { await WriteInAsync(_lua, name, text, ct).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            return;
+        }
+        await WriteInAsync(_lua, name, text, ct).ConfigureAwait(false);
+    }
+
+    static async Task WriteInAsync(string folder, string name, string text, CancellationToken ct)
     {
         var path = Path.Combine(folder, name);
         await File.WriteAllTextAsync(path + ".tmp", text, new UTF8Encoding(false), ct).ConfigureAwait(false);
@@ -55,15 +129,25 @@ public sealed class LocalBridgeFiles(string folder) : IBridgeFiles
     public void Dispose() { }
 }
 
-public sealed class SftpBridgeFiles(SftpSettings settings, string remoteFolder) : IBridgeFiles
+public sealed class SftpBridgeFiles : IBridgeFiles
 {
     Renci.SshNet.SftpClient? _client;
-    SftpSettings _settings = settings;
+    SftpSettings _settings;
     bool _disposed;
+    readonly string _lua;
+    readonly string _storage;
+    // the storage folder, once seen, stays: the game makes it and never removes it
+    bool _storageSeen;
 
-    public string Description => $"SFTP {_settings.Host}: {remoteFolder}";
+    public SftpBridgeFiles(SftpSettings settings, string remoteFolder)
+    {
+        _settings = settings;
+        (_lua, _storage) = BridgeFolders.Of(remoteFolder, '/');
+    }
 
-    string Remote(string name) => remoteFolder.TrimEnd('/') + "/" + name;
+    public string Description => $"SFTP {_settings.Host}: {(_storageSeen ? _storage : _lua)}";
+
+    static string Remote(string folder, string name) => folder.TrimEnd('/') + "/" + name;
 
     async Task<Renci.SshNet.SftpClient> ClientAsync(CancellationToken ct)
     {
@@ -86,13 +170,38 @@ public sealed class SftpBridgeFiles(SftpSettings settings, string remoteFolder) 
         return client;
     }
 
+    async Task<bool> StorageExistsAsync(Renci.SshNet.SftpClient client, CancellationToken ct)
+    {
+        if (!_storageSeen)
+            _storageSeen = await client.ExistsAsync(_storage, ct).ConfigureAwait(false);
+        return _storageSeen;
+    }
+
     public async Task<string?> ReadAsync(string name, CancellationToken ct = default)
     {
         var client = await ClientAsync(ct).ConfigureAwait(false);
+        // the newer of the two: the storage one on a 42.23 server, the Lua one on an older server
+        string? path = null;
+        var time = DateTime.MinValue;
+        string[] folders = await StorageExistsAsync(client, ct).ConfigureAwait(false) ? [_storage, _lua] : [_lua];
+        foreach (var folder in folders)
+        {
+            try
+            {
+                var attributes = await client.GetAttributesAsync(Remote(folder, name), ct).ConfigureAwait(false);
+                if (path is null || attributes.LastWriteTimeUtc > time)
+                    (path, time) = (Remote(folder, name), attributes.LastWriteTimeUtc);
+            }
+            catch (SftpPathNotFoundException)
+            {
+            }
+        }
+        if (path is null)
+            return null;
         try
         {
             using var buffer = new MemoryStream();
-            await client.DownloadFileAsync(Remote(name), buffer, ct).ConfigureAwait(false);
+            await client.DownloadFileAsync(path, buffer, ct).ConfigureAwait(false);
             return Encoding.UTF8.GetString(buffer.ToArray());
         }
         catch (SftpPathNotFoundException)
@@ -105,19 +214,33 @@ public sealed class SftpBridgeFiles(SftpSettings settings, string remoteFolder) 
     {
         var client = await ClientAsync(ct).ConfigureAwait(false);
         var bytes = Encoding.UTF8.GetBytes(text);
-        var temp = Remote(name) + ".tmp";
+        // a 42.23 game reads the storage one first; the Lua one is still written, for a server back on an older game
+        if (await StorageExistsAsync(client, ct).ConfigureAwait(false))
+        {
+            await WriteInAsync(client, _storage, name, bytes, ct).ConfigureAwait(false);
+            try { await WriteInAsync(client, _lua, name, bytes, ct).ConfigureAwait(false); }
+            catch (SshException) { }
+            return;
+        }
+        await WriteInAsync(client, _lua, name, bytes, ct).ConfigureAwait(false);
+    }
+
+    static async Task WriteInAsync(Renci.SshNet.SftpClient client, string folder, string name, byte[] bytes, CancellationToken ct)
+    {
+        var target = Remote(folder, name);
+        var temp = target + ".tmp";
         using (var upload = new MemoryStream(bytes))
             await client.UploadFileAsync(upload, temp, ct).ConfigureAwait(false);
         try
         {
-            client.RenameFile(temp, Remote(name), isPosix: true);
+            client.RenameFile(temp, target, isPosix: true);
         }
         catch (Exception ex) when (ex is SshException or NotSupportedException)
         {
             // no posix-rename: a request file is small and rewritten every time, so an in-place
             // upload is acceptable here (the SEQ/END framing rejects a half-read one)
             using (var upload = new MemoryStream(bytes))
-                await client.UploadFileAsync(upload, Remote(name), ct).ConfigureAwait(false);
+                await client.UploadFileAsync(upload, target, ct).ConfigureAwait(false);
             try { await client.DeleteFileAsync(temp, ct).ConfigureAwait(false); } catch (SshException) { }
         }
     }

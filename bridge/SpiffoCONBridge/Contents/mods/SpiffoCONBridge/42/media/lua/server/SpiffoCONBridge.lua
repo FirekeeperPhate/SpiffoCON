@@ -8,17 +8,40 @@
 -- This file is the server's side. On a player's game the mod does one thing: it shows the chat lines
 -- an admin writes from SpiffoCON (client/SpiffoCONBridgeChat.lua).
 --
--- Channel: files in the server's Zomboid/Lua folder, which SpiffoCON reads and writes over SFTP.
+-- Channel: files SpiffoCON reads and writes over SFTP. Up to game 42.22 they are in the server's
+-- Zomboid/Lua folder; from 42.23 a mod writes only in Zomboid/mod_storage/spiffoconbridge (reading
+-- looks there first, then in Zomboid/Lua).
 --   spiffocon_in.txt   written by SpiffoCON:  "SEQ <n>", one request per line (id<TAB>action<TAB>arg...), "END <n>"
 --   spiffocon_out.txt  written here:          "SEQ <n>", one JSON reply per line, "END <n>"
 -- A batch is handled once (each new SEQ); requests already in the file when the server
 -- starts are ignored, so nothing runs twice after a restart.
 if not isServer() then return end
 
-local VERSION = 22
+local VERSION = 23
 local IN_FILE = "spiffocon_in.txt"
 local OUT_FILE = "spiffocon_out.txt"
 local POLL_MS = 1000
+
+-- bridge v23: the game's mod storage (42.23) when there is one, the old file functions before it.
+-- getModStorage() finds the mod by the calling file, so it is asked here, while this file loads.
+local modStorage = nil
+if getModStorage then
+	local found, storage = pcall(getModStorage)
+	if found then modStorage = storage end
+end
+
+local function openReader(name)
+	if modStorage then return modStorage:reader(name) end
+	return getFileReader(name, false)
+end
+
+local function openWriter(name, append)
+	if modStorage then
+		if append then return modStorage:appender(name) end
+		return modStorage:writer(name)
+	end
+	return getFileWriter(name, true, append)
+end
 
 local lastSeq = nil
 local nextPoll = 0
@@ -2155,14 +2178,14 @@ local DEATHS_HEADER = "# SpiffoCON bridge deaths v10"
 local DEATHS_CLEANED_FILE = "spiffocon_deaths_v10.txt"
 
 local function deathsCleaned()
-	local reader = getFileReader(DEATHS_CLEANED_FILE, false)
+	local reader = openReader(DEATHS_CLEANED_FILE)
 	if not reader then return false end
 	reader:close()
 	return true
 end
 
 local function markDeathsCleaned()
-	local writer = getFileWriter(DEATHS_CLEANED_FILE, true, false)
+	local writer = openWriter(DEATHS_CLEANED_FILE, false)
 	writer:write("The deaths of animals kept by bridges v8 and v9 were dropped from spiffocon_deaths.txt.\n")
 	writer:close()
 end
@@ -2177,7 +2200,7 @@ local saveDeaths
 -- (the character's name since bridge v10)
 local function loadDeaths()
 	deaths = {}
-	local reader = getFileReader(DEATHS_FILE, false)
+	local reader = openReader(DEATHS_FILE)
 	if not reader then
 		try(markDeathsCleaned)
 		return
@@ -2220,7 +2243,7 @@ saveDeaths = function()
 		lines[#lines + 1] = table.concat({ d.time, d.username, tostring(d.x), tostring(d.y), tostring(d.z), d.killer or "",
 			tostring(d.hoursSurvived or ""), tostring(d.zombieKills or ""), ((d.characterName or ""):gsub("[\t\r\n]", " ")) }, "\t")
 	end
-	local writer = getFileWriter(DEATHS_FILE, true, false)
+	local writer = openWriter(DEATHS_FILE, false)
 	writer:write(table.concat(lines, "\n") .. "\n")
 	writer:close()
 end
@@ -2829,14 +2852,14 @@ local blackboxNext = nil
 
 local function blackboxWrite(line)
 	line.time = string.format("%.0f", getTimestampMs())
-	local writer = getFileWriter(BLACKBOX_FILE, true, true)
+	local writer = openWriter(BLACKBOX_FILE, true)
 	writer:write(encode(line) .. "\n")
 	writer:close()
 end
 
 local function blackboxStart()
 	local lines = {}
-	local reader = getFileReader(BLACKBOX_FILE, false)
+	local reader = openReader(BLACKBOX_FILE)
 	if reader then
 		local line = reader:readLine()
 		while line do
@@ -2848,7 +2871,7 @@ local function blackboxStart()
 	if #lines > BLACKBOX_KEEP then
 		local kept = {}
 		for i = #lines - BLACKBOX_KEEP + 1, #lines do kept[#kept + 1] = lines[i] end
-		local writer = getFileWriter(BLACKBOX_FILE, true, false)
+		local writer = openWriter(BLACKBOX_FILE, false)
 		writer:write(table.concat(kept, "\n") .. "\n")
 		writer:close()
 	end
@@ -3000,7 +3023,7 @@ end
 -- returns seq, { {id, action, args...} }, complete: a batch counts only once its "END <seq>" line
 -- is there (bridge v3), so a file read while it was being written is not run half
 local function readRequests()
-	local reader = getFileReader(IN_FILE, false)
+	local reader = openReader(IN_FILE)
 	if not reader then return nil, nil, false end
 	local seqText = nil
 	local requests = {}
@@ -3042,7 +3065,7 @@ local function handle(seq, requests)
 		lines[#lines + 1] = line
 	end
 	lines[#lines + 1] = "END " .. seq
-	local writer = getFileWriter(OUT_FILE, true, false)
+	local writer = openWriter(OUT_FILE, false)
 	writer:write(table.concat(lines, "\n") .. "\n")
 	writer:close()
 end

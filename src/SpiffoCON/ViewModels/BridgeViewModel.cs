@@ -12,7 +12,7 @@ namespace SpiffoCON.ViewModels;
 
 /// <summary>
 /// The SpiffoCON Bridge mod: what RCON can't see (positions, inventories, vehicles, world),
-/// read through files in the server's Zomboid/Lua folder over SFTP.
+/// read through files in the server's Zomboid/Lua folder (Zomboid/mod_storage/spiffoconbridge from game 42.23) over SFTP.
 /// </summary>
 public sealed partial class BridgeViewModel : ObservableObject
 {
@@ -113,7 +113,7 @@ public sealed partial class BridgeViewModel : ObservableObject
                 var probe = await _main.ProbeAsync(sftp);
                 // from now on the key this probe saw is required
                 sftp = _main.CurrentSftpSettings() ?? sftp;
-                // Zomboid/Logs is found by the probe; the bridge's folder is its sibling Zomboid/Lua
+                // Zomboid/Logs is found by the probe; the bridge's folder is its sibling Zomboid/Lua (Zomboid/mod_storage/spiffoconbridge from game 42.23 is found from it)
                 var logs = probe.LogFolders.OrderBy(p => p.Contains("/Zomboid/", StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(p => p.Length).FirstOrDefault();
                 if (logs is null)
                 {

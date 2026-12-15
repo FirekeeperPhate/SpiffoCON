@@ -120,7 +120,7 @@ instead.
 - Bridge tab, with the **SpiffoCON Bridge** mod (`bridge/SpiffoCONBridge`, B42, server
   side only): the players in the game with position, health, role and vehicle, the vehicles in loaded
   areas and world state, which RCON can't give. It talks through files in the server's
-  `Zomboid/Lua` folder, read and written over SFTP (`spiffocon_in.txt` /
+  `Zomboid/Lua` folder (from game 42.23 `Zomboid/mod_storage/spiffoconbridge`, used by bridge v23 and SpiffoCON 0.29.1), read and written over SFTP (`spiffocon_in.txt` /
   `spiffocon_out.txt`). Bridge v2 adds admin actions, each done the way the game's own
   server code does it (with its client sync) and written to the admin log: full heal,
   remove items (not worn or attached ones; bridge v3 removes them from the container they
@@ -230,7 +230,7 @@ instead.
     over the world, and new animals from the map's right-click menu: group, kind, breed, up to 20
     at once, on a free square near a player.
 
-  Bridge v21 keeps a black box: every minute one line in `Zomboid/Lua/spiffocon_blackbox.txt`
+  Bridge v21 keeps a black box: every minute one line in `spiffocon_blackbox.txt` (in `Zomboid/Lua`, or `Zomboid/mod_storage/spiffoconbridge` from game 42.23)
   (who is where, what is loaded, the memory, the slowest update), written whatever else happens.
   After a crash SpiffoCON shows the last ten minutes in the Console tab, and **Black box** in the
   Bridge tab shows those of the run before at any time. The last 600 lines are kept.
@@ -406,7 +406,7 @@ doesn't show in searches nor in hosts' mod browsers, and is added by hand.
 
 It works on the server. On a player's game it does one thing: it shows the chat lines an admin
 writes from SpiffoCON (bridge v17). It acts only
-on requests SpiffoCON writes into the server's `Zomboid/Lua` folder, so only someone who can
+on requests SpiffoCON writes into the server's files (`Zomboid/mod_storage/spiffoconbridge` from game 42.23, `Zomboid/Lua` before), so only someone who can
 already write the server's files can use it. SpiffoCON checks the bridge version and greys out
 what an older bridge can't do.
 

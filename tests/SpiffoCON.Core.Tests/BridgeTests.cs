@@ -210,4 +210,98 @@ public sealed class BridgeTests : IDisposable
         var client = new BridgeClient(new LocalBridgeFiles(_dir));
         await Assert.ThrowsAsync<ArgumentException>(() => client.SendAsync("inventory", "a\tb"));
     }
+
+    [Theory]
+    [InlineData("/home/pz/Zomboid/Lua", "/home/pz/Zomboid/Lua", "/home/pz/Zomboid/mod_storage/spiffoconbridge")]
+    [InlineData("/home/pz/Zomboid/Lua/", "/home/pz/Zomboid/Lua", "/home/pz/Zomboid/mod_storage/spiffoconbridge")]
+    [InlineData("/home/pz/Zomboid/mod_storage/spiffoconbridge", "/home/pz/Zomboid/Lua", "/home/pz/Zomboid/mod_storage/spiffoconbridge")]
+    [InlineData("/Zomboid/Lua", "/Zomboid/Lua", "/Zomboid/mod_storage/spiffoconbridge")]
+    [InlineData("Lua", "Lua", "mod_storage/spiffoconbridge")]
+    public void The_storage_folder_is_the_sibling_of_the_Lua_folder(string folder, string lua, string storage)
+    {
+        Assert.Equal((lua, storage), BridgeFolders.Of(folder, '/'));
+    }
+
+    [Fact]
+    public void A_local_folder_splits_with_backslashes()
+    {
+        Assert.Equal((@"C:\pz\Zomboid\Lua", @"C:\pz\Zomboid\mod_storage\spiffoconbridge"), BridgeFolders.Of(@"C:\pz\Zomboid\Lua", '\\'));
+        Assert.Equal((@"C:\pz\Zomboid\Lua", @"C:\pz\Zomboid\mod_storage\spiffoconbridge"), BridgeFolders.Of(@"C:\pz\Zomboid\mod_storage\spiffoconbridge\", '\\'));
+    }
+
+    /// <summary>
+    /// Game 42.23: the mod's files are written only in Zomboid/mod_storage/spiffoconbridge, read there first and
+    /// then in Zomboid/Lua (zombie.Lua.ModStorage.existingFile).
+    /// </summary>
+    [Fact]
+    public async Task A_42_23_server_answers_through_mod_storage()
+    {
+        var lua = Path.Combine(_dir, "Zomboid", "Lua");
+        var storage = Path.Combine(_dir, "Zomboid", "mod_storage", "spiffoconbridge");
+        Directory.CreateDirectory(lua);
+        Directory.CreateDirectory(storage);
+        // what an older bridge left in Zomboid/Lua: never taken for an answer
+        File.WriteAllText(Path.Combine(lua, BridgeClient.OutFile), "SEQ 1\nEND 1\n");
+        _ = Task.Run(async () =>
+        {
+            long last = 0;
+            while (!_stop.IsCancellationRequested)
+            {
+                await Task.Delay(50);
+                var path = Path.Combine(storage, BridgeClient.InFile);
+                if (!File.Exists(path))
+                    path = Path.Combine(lua, BridgeClient.InFile);
+                if (!File.Exists(path))
+                    continue;
+                string[] lines;
+                try { lines = File.ReadAllLines(path); } catch (IOException) { continue; }
+                if (lines.Length == 0 || !long.TryParse(lines[0]["SEQ ".Length..], out var seq) || seq == last || !lines.Contains($"END {seq}"))
+                    continue;
+                last = seq;
+                var output = new List<string> { $"SEQ {seq}" };
+                foreach (var line in lines.Skip(1).Where(l => l.Length > 0 && l != $"END {seq}"))
+                    output.Add($$$"""{"id":"{{{line.Split('\t')[0]}}}","ok":true,"data":{"version":23,"players":0}}""");
+                output.Add($"END {seq}");
+                File.WriteAllText(Path.Combine(storage, BridgeClient.OutFile), string.Join("\n", output) + "\n");
+            }
+        });
+        var files = new LocalBridgeFiles(lua);
+        var client = new BridgeClient(files) { PollInterval = TimeSpan.FromMilliseconds(50) };
+        var data = await client.SendAsync("ping");
+        Assert.Equal(23, data.GetProperty("version").GetInt32());
+        // the request went where the game reads first, and stays in Zomboid/Lua for an older game
+        Assert.True(File.Exists(Path.Combine(storage, BridgeClient.InFile)));
+        Assert.True(File.Exists(Path.Combine(lua, BridgeClient.InFile)));
+        Assert.Contains("mod_storage", files.Description);
+    }
+
+    [Fact]
+    public async Task The_newer_of_the_two_files_is_read()
+    {
+        var lua = Path.Combine(_dir, "Zomboid", "Lua");
+        var storage = Path.Combine(_dir, "Zomboid", "mod_storage", "spiffoconbridge");
+        Directory.CreateDirectory(lua);
+        Directory.CreateDirectory(storage);
+        var files = new LocalBridgeFiles(lua);
+        File.WriteAllText(Path.Combine(lua, BlackBox.File), "old");
+        File.WriteAllText(Path.Combine(storage, BlackBox.File), "new");
+        File.SetLastWriteTimeUtc(Path.Combine(lua, BlackBox.File), DateTime.UtcNow.AddDays(-30));
+        Assert.Equal("new", await files.ReadAsync(BlackBox.File));
+        // a server back on an older game writes in Zomboid/Lua again
+        File.SetLastWriteTimeUtc(Path.Combine(lua, BlackBox.File), DateTime.UtcNow.AddMinutes(5));
+        Assert.Equal("old", await files.ReadAsync(BlackBox.File));
+        Assert.Null(await files.ReadAsync("missing.txt"));
+    }
+
+    [Fact]
+    public async Task Without_mod_storage_only_the_Lua_folder_is_used()
+    {
+        var lua = Path.Combine(_dir, "Zomboid", "Lua");
+        Directory.CreateDirectory(lua);
+        var files = new LocalBridgeFiles(lua);
+        await files.WriteAsync(BridgeClient.InFile, "SEQ 5\nEND 5\n");
+        Assert.Equal("SEQ 5\nEND 5\n", File.ReadAllText(Path.Combine(lua, BridgeClient.InFile)));
+        Assert.False(Directory.Exists(Path.Combine(_dir, "Zomboid", "mod_storage")));
+        Assert.Equal("Folder: " + lua, files.Description);
+    }
 }

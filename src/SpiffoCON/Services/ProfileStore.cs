@@ -85,7 +85,7 @@ public sealed class ServerProfile : INotifyPropertyChanged
     /// </summary>
     public string? LastRunChecked { get; set; }
 
-    /// <summary>The server's Zomboid/Lua folder, where the bridge mod exchanges files.</summary>
+    /// <summary>The server's Zomboid/Lua folder, where the bridge mod exchanges files (from game 42.23 its sibling mod_storage/spiffoconbridge is used too).</summary>
     public string? SftpLuaFolder { get; set; }
 
     /// <summary>The server's Zomboid folder (db, Saves), for the Accounts tab.</summary>
